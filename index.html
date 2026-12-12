@@ -1,0 +1,305 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mobile Mechanic</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#1f3a5f">
+<style>
+body{font-family:Arial,sans-serif;margin:0;background:#f4f4f2;color:#222}
+header{background:#1f3a5f;color:#fff;padding:12px 16px;font-size:18px}
+nav{display:flex;background:#2c4e7a;position:sticky;top:0}
+nav button{flex:1;background:none;color:#fff;border:0;padding:14px 0;font-size:15px}
+nav button.on{background:#1f3a5f;font-weight:bold}
+main{padding:14px}
+.card{background:#fff;border-radius:10px;padding:12px;margin-bottom:10px;box-shadow:0 1px 3px #0002}
+.alert{border-left:6px solid #d9534f}
+.soon{border-left:6px solid #f0ad4e}
+input,select,textarea{width:100%;padding:10px;margin:4px 0 10px;box-sizing:border-box;font-size:16px}
+button.b{background:#1f3a5f;color:#fff;border:0;padding:12px 16px;border-radius:8px;font-size:16px;margin:4px 4px 4px 0}
+button.gray{background:#777}
+table{width:100%;border-collapse:collapse}
+td,th{padding:6px;border-bottom:1px solid #ddd;text-align:left}
+.r{text-align:right}
+a{color:#1f3a5f}
+@media print{header,nav,.noprint{display:none}}
+</style>
+</head>
+<body>
+<header id="shopname">My Mobile Mechanic</header>
+<nav>
+<button onclick="go('today')" id="n-today">Today</button>
+<button onclick="go('customers')" id="n-customers">Customers</button>
+<button onclick="go('book')" id="n-book">Book</button>
+<button onclick="go('jobs')" id="n-jobs">Jobs</button>
+<button onclick="go('settings')" id="n-settings">More</button>
+</nav>
+<main id="view"></main>
+
+<script>
+let DB = JSON.parse(localStorage.getItem('shopdb') || 'null') || {
+  settings: {diagnostic: 100, rate: 80, shop: 'My Mobile Mechanic'},
+  customers: [], vehicles: [], jobs: [], parts: [], nextId: 1
+};
+function save(){ localStorage.setItem('shopdb', JSON.stringify(DB)); }
+function newId(){ return DB.nextId++; }
+
+const $ = id => document.getElementById(id);
+function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function money(n){ return '$' + Number(n).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
+function fmt(t){ if(!t) return ''; const d = new Date(t); return d.toLocaleString([], {weekday:'short', month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}); }
+function cust(id){ return DB.customers.find(c => c.id == id) || {}; }
+function veh(id){ return DB.vehicles.find(v => v.id == id); }
+function carText(v){ return v ? [v.year, v.make, v.model].filter(Boolean).join(' ') : ''; }
+
+function totals(job){
+  const diag = Number(DB.settings.diagnostic);
+  const labor = Number(job.hours || 0) * Number(DB.settings.rate);
+  const parts = DB.parts.filter(p => p.jobId == job.id);
+  const partsTotal = parts.reduce((s, p) => s + Number(p.price), 0);
+  return {diag, labor, parts, partsTotal, total: diag + labor + partsTotal};
+}
+
+let current = 'today';
+function go(page, arg){
+  current = page;
+  document.querySelectorAll('nav button').forEach(b => b.classList.remove('on'));
+  const nb = $('n-' + page); if(nb) nb.classList.add('on');
+  $('shopname').textContent = DB.settings.shop;
+  const fn = {today, customers, book, jobs, settings, job, doc}[page];
+  $('view').innerHTML = fn(arg);
+  window.scrollTo(0, 0);
+}
+
+function today(){
+  const now = new Date();
+  const endTomorrow = new Date(); endTomorrow.setDate(endTomorrow.getDate() + 2); endTomorrow.setHours(0,0,0,0);
+  const startToday = new Date(); startToday.setHours(0,0,0,0);
+  const calls = DB.customers.filter(c => c.callback && new Date(c.callback) <= now)
+    .sort((a, b) => a.callback.localeCompare(b.callback));
+  const appts = DB.jobs.filter(j => j.stage !== 'done' && j.appt && new Date(j.appt) >= startToday && new Date(j.appt) < endTomorrow)
+    .sort((a, b) => a.appt.localeCompare(b.appt));
+  let out = '<h2>Callbacks owed</h2>';
+  if(!calls.length) out += '<div class="card">Nobody waiting. Nice.</div>';
+  calls.forEach(c => {
+    out += `<div class="card alert"><b>${esc(c.name)}</b><br>
+    <a href="tel:${esc(c.phone)}">${esc(c.phone)}</a> &middot; <a href="sms:${esc(c.phone)}">Text</a><br>
+    Due ${esc(fmt(c.callback))}<br>${esc(c.notes)}<br>
+    <button class="b" onclick="calledBack(${c.id})">Mark done</button></div>`;
+  });
+  out += '<h2>Appointments (today and tomorrow)</h2>';
+  if(!appts.length) out += '<div class="card">Nothing booked.</div>';
+  appts.forEach(j => {
+    const c = cust(j.customerId);
+    out += `<div class="card soon"><b>${esc(fmt(j.appt))}</b> - ${esc(c.name)}<br>
+    ${esc(carText(veh(j.vehicleId)))}<br>${esc(j.description)}<br>${esc(j.address)}<br>
+    <button class="b" onclick="go('job', ${j.id})">Open job</button></div>`;
+  });
+  return out;
+}
+function calledBack(id){ cust(id).callback = ''; save(); go('today'); }
+
+function customers(){
+  let out = `<div class="card"><h3>Add customer or lead</h3>
+  Name<input id="c-name">
+  Phone<input id="c-phone" type="tel">
+  Email<input id="c-email" type="email">
+  Status<select id="c-status"><option>lead</option><option>customer</option></select>
+  Call back by<input id="c-cb" type="datetime-local">
+  Notes<textarea id="c-notes"></textarea>
+  <b>Vehicle</b><br>Year<input id="v-year" inputmode="numeric">
+  Make<input id="v-make">Model<input id="v-model">
+  <button class="b" onclick="addCustomer()">Save</button></div>`;
+  [...DB.customers].sort((a, b) => a.name.localeCompare(b.name)).forEach(c => {
+    const cars = DB.vehicles.filter(v => v.customerId == c.id).map(carText).join(', ');
+    out += `<div class="card"><b>${esc(c.name)}</b> (${esc(c.status)})<br>
+    <a href="tel:${esc(c.phone)}">${esc(c.phone)}</a> &middot; <a href="sms:${esc(c.phone)}">Text</a><br>
+    ${esc(cars)}<br>${esc(c.notes)}<br>
+    <button class="b" onclick="go('book', ${c.id})">Book appointment</button>
+    <button class="b gray" onclick="delCustomer(${c.id})">Delete</button></div>`;
+  });
+  return out;
+}
+function addCustomer(){
+  const name = $('c-name').value.trim();
+  if(!name){ alert('Enter a name.'); return; }
+  const id = newId();
+  DB.customers.push({id, name, phone: $('c-phone').value, email: $('c-email').value,
+    status: $('c-status').value, callback: $('c-cb').value, notes: $('c-notes').value});
+  if($('v-make').value || $('v-model').value){
+    DB.vehicles.push({id: newId(), customerId: id, year: $('v-year').value, make: $('v-make').value, model: $('v-model').value});
+  }
+  save(); go('customers');
+}
+function delCustomer(id){
+  if(!confirm('Delete this customer and their jobs?')) return;
+  const jobIds = DB.jobs.filter(j => j.customerId == id).map(j => j.id);
+  DB.parts = DB.parts.filter(p => !jobIds.includes(p.jobId));
+  DB.jobs = DB.jobs.filter(j => j.customerId != id);
+  DB.vehicles = DB.vehicles.filter(v => v.customerId != id);
+  DB.customers = DB.customers.filter(c => c.id != id);
+  save(); go('customers');
+}
+
+function book(custId){
+  if(!DB.customers.length) return '<div class="card">Add a customer first.</div>';
+  const copts = DB.customers.map(c => `<option value="${c.id}"${c.id == custId ? ' selected' : ''}>${esc(c.name)}</option>`).join('');
+  const vopts = DB.vehicles.map(v => `<option value="${v.id}">${esc(carText(v))} (${esc(cust(v.customerId).name)})</option>`).join('');
+  return `<div class="card"><h3>Book an appointment</h3>
+  Customer<select id="b-cust">${copts}</select>
+  Vehicle<select id="b-veh"><option value="">-</option>${vopts}</select>
+  What do they need done?<textarea id="b-desc"></textarea>
+  Date and time<input id="b-appt" type="datetime-local">
+  Address<input id="b-addr">
+  <button class="b" onclick="addJob()">Book it</button></div>`;
+}
+function addJob(){
+  if(!$('b-appt').value){ alert('Pick a date and time.'); return; }
+  const id = newId();
+  DB.jobs.push({id, customerId: Number($('b-cust').value), vehicleId: Number($('b-veh').value) || null,
+    description: $('b-desc').value, appt: $('b-appt').value, address: $('b-addr').value, hours: 0, stage: 'quote'});
+  cust($('b-cust').value).status = 'customer';
+  save(); go('today');
+}
+
+function jobs(){
+  let out = '';
+  [...DB.jobs].sort((a, b) => (b.appt || '').localeCompare(a.appt || '')).forEach(j => {
+    out += `<div class="card"><b>${esc(cust(j.customerId).name)}</b> - ${esc(j.stage)}<br>
+    ${esc(fmt(j.appt))} &middot; ${money(totals(j).total)}<br>
+    <button class="b" onclick="go('job', ${j.id})">Open</button></div>`;
+  });
+  return out || '<div class="card">No jobs yet.</div>';
+}
+
+function job(id){
+  const j = DB.jobs.find(x => x.id == id);
+  const c = cust(j.customerId);
+  const t = totals(j);
+  const plist = t.parts.map(p => `<tr><td>${esc(p.name)}</td><td class="r">${money(p.price)}
+    <button onclick="delPart(${p.id}, ${j.id})">x</button></td></tr>`).join('');
+  return `<div class="card"><h3>${esc(c.name)}</h3>
+  ${esc(carText(veh(j.vehicleId)))}<br>${esc(j.description)}<br>${esc(fmt(j.appt))}<br>${esc(j.address)}</div>
+  <div class="card"><h3>Pricing</h3><table>
+  <tr><td>Diagnostic fee</td><td class="r">${money(t.diag)}</td></tr>
+  <tr><td>Labor (${Number(j.hours || 0)} hrs at ${money(DB.settings.rate)})</td><td class="r">${money(t.labor)}</td></tr>
+  ${plist}
+  <tr><th>Total</th><th class="r">${money(t.total)}</th></tr></table><br>
+  Labor hours<input id="j-hours" type="number" step="0.25" value="${Number(j.hours || 0)}">
+  <button class="b" onclick="setHours(${j.id})">Update hours</button><br><br>
+  Add a part<input id="p-name" placeholder="Part name">
+  <input id="p-price" type="number" step="0.01" placeholder="Price">
+  <button class="b" onclick="addPart(${j.id})">Add part</button></div>
+  <div class="card">
+  <button class="b" onclick="go('doc', {id: ${j.id}, kind: 'quote'})">View quote</button>
+  <button class="b" onclick="go('doc', {id: ${j.id}, kind: 'invoice'})">View invoice</button>
+  <button class="b" onclick="markDone(${j.id})">Mark job done</button>
+  <button class="b gray" onclick="delJob(${j.id})">Delete job</button></div>`;
+}
+function setHours(id){ DB.jobs.find(j => j.id == id).hours = Number($('j-hours').value || 0); save(); go('job', id); }
+function addPart(id){
+  const name = $('p-name').value.trim();
+  if(!name) return;
+  DB.parts.push({id: newId(), jobId: id, name, price: Number($('p-price').value || 0)});
+  save(); go('job', id);
+}
+function delPart(pid, jid){ DB.parts = DB.parts.filter(p => p.id != pid); save(); go('job', jid); }
+function markDone(id){ DB.jobs.find(j => j.id == id).stage = 'done'; save(); go('jobs'); }
+function delJob(id){
+  if(!confirm('Delete this job?')) return;
+  DB.parts = DB.parts.filter(p => p.jobId != id);
+  DB.jobs = DB.jobs.filter(j => j.id != id);
+  save(); go('jobs');
+}
+
+function doc(arg){
+  const j = DB.jobs.find(x => x.id == arg.id);
+  const c = cust(j.customerId);
+  const t = totals(j);
+  const title = arg.kind === 'quote' ? 'Quote' : 'Invoice';
+  const plist = t.parts.map(p => `<tr><td>${esc(p.name)}</td><td class="r">${money(p.price)}</td></tr>`).join('');
+  return `<div class="card"><h2>${title} #${j.id}</h2>
+  <p>${new Date().toLocaleDateString([], {year:'numeric', month:'long', day:'numeric'})}</p>
+  <p><b>${esc(c.name)}</b><br>${esc(c.phone)}<br>${esc(c.email)}<br>${esc(carText(veh(j.vehicleId)))}</p>
+  <p>${esc(j.description)}</p>
+  <table><tr><th>Item</th><th class="r">Amount</th></tr>
+  <tr><td>Diagnostic fee</td><td class="r">${money(t.diag)}</td></tr>
+  <tr><td>Labor: ${Number(j.hours || 0)} hrs at ${money(DB.settings.rate)}/hr</td><td class="r">${money(t.labor)}</td></tr>
+  ${plist}
+  <tr><th>Total</th><th class="r">${money(t.total)}</th></tr></table>
+  <p class="noprint">
+  <button class="b" onclick="window.print()">Print or save as PDF</button>
+  <button class="b" onclick="go('job', ${j.id})">Back</button></p></div>`;
+}
+
+function settings(){
+  return `<div class="card"><h3>Your rates</h3>
+  Business name<input id="s-shop" value="${esc(DB.settings.shop)}">
+  Diagnostic fee ($)<input id="s-diag" type="number" step="0.01" value="${DB.settings.diagnostic}">
+  Labor rate per hour ($)<input id="s-rate" type="number" step="0.01" value="${DB.settings.rate}">
+  <button class="b" onclick="saveSettings()">Save</button></div>
+  <div class="card"><h3>Backup</h3>
+  <button class="b" onclick="backup()">Download backup</button>
+  <p>Restore from a backup file:</p>
+  <input type="file" id="restore" accept=".json" onchange="restoreBackup(this)"></div>`;
+}
+function saveSettings(){
+  DB.settings.shop = $('s-shop').value;
+  DB.settings.diagnostic = Number($('s-diag').value || 0);
+  DB.settings.rate = Number($('s-rate').value || 0);
+  save(); go('settings');
+}
+function backup(){
+  const blob = new Blob([JSON.stringify(DB)], {type: 'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'shop-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+  a.click();
+}
+function restoreBackup(input){
+  const file = input.files[0]; if(!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try { DB = JSON.parse(reader.result); save(); alert('Restored.'); go('today'); }
+    catch(e){ alert('That file could not be read.'); }
+  };
+  reader.readAsText(file);
+}
+
+function checkReminders(){
+  const now = new Date();
+  const soon = new Date(now.getTime() + 60 * 60000);
+  const fired = JSON.parse(localStorage.getItem('fired') || '{}');
+  const alerts = [];
+  DB.jobs.forEach(j => {
+    if(j.stage !== 'done' && j.appt){
+      const t = new Date(j.appt);
+      if(t >= now && t <= soon) alerts.push({key: 'job' + j.id, title: 'Appointment soon',
+        body: cust(j.customerId).name + ' at ' + t.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})});
+    }
+  });
+  DB.customers.forEach(c => {
+    if(c.callback && new Date(c.callback) <= now) alerts.push({key: 'cb' + c.id + c.callback,
+      title: 'Callback due', body: 'Call back ' + c.name + ' (' + c.phone + ')'});
+  });
+  alerts.forEach(a => {
+    if(fired[a.key]) return;
+    fired[a.key] = 1;
+    if('Notification' in window && Notification.permission === 'granted') new Notification(a.title, {body: a.body});
+    else alert(a.title + '\n' + a.body);
+  });
+  localStorage.setItem('fired', JSON.stringify(fired));
+  if(current === 'today') go('today');
+}
+if('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+go('today');
+checkReminders();
+setInterval(checkReminders, 60000);
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js');
+}
+</script>
+</body>
+</html>
