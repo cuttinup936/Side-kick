@@ -1,4 +1,4 @@
-const CACHE = 'mechanic-v1';
+const CACHE = 'mechanic-v2';
 const FILES = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
